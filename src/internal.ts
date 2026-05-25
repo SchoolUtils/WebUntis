@@ -7,4 +7,5 @@ export type SessionInformation = {
     sessionId?: string;
     personType?: number;
     jwt_token?: string;
+    csrfToken?: string;
 };

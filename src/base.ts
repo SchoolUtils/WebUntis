@@ -1,4 +1,4 @@
-import { serialize } from './cookie';
+import * as cookie from './cookie';
 import axios from 'axios';
 import { btoa } from './base-64';
 import { parse as fnsParse, startOfDay, format, type ParseOptions } from 'date-fns';
@@ -13,6 +13,7 @@ import type {
     Klasse,
     Lesson,
     NewsWidget,
+    AbsenceResponse,
     Room,
     SchoolYear,
     StatusData,
@@ -21,6 +22,7 @@ import type {
     Teacher,
     Timegrid,
     WebAPITimetable,
+    DeleteAbsenceResponses,
 } from './types';
 import type { InternalSchoolYear, SessionInformation } from './internal';
 import { WebUntisElementType } from './types';
@@ -34,7 +36,7 @@ import { WebUntisElementType } from './types';
  * @param options {ParseOptions | undefined}
  * @returns
  */
-const parse = <DateType extends Date>(
+const parseDateStr = <DateType extends Date>(
     dateStr: string | number,
     formatStr: string,
     referenceDate: DateType | number | string,
@@ -170,16 +172,16 @@ export class Base {
     async getLatestSchoolyear(validateSession = true): Promise<SchoolYear> {
         const data = await this._request<InternalSchoolYear[]>('getSchoolyears', {}, validateSession);
         data.sort((a, b) => {
-            const na = parse(a.startDate, 'yyyyMMdd', new Date());
-            const nb = parse(b.startDate, 'yyyyMMdd', new Date());
+            const na = parseDateStr(a.startDate, 'yyyyMMdd', new Date());
+            const nb = parseDateStr(b.startDate, 'yyyyMMdd', new Date());
             return nb.getTime() - na.getTime();
         });
         if (!data[0]) throw new Error('Failed to receive school year');
         return {
             name: data[0].name,
             id: data[0].id,
-            startDate: parse(data[0].startDate, 'yyyyMMdd', new Date()),
-            endDate: parse(data[0].endDate, 'yyyyMMdd', new Date()),
+            startDate: parseDateStr(data[0].startDate, 'yyyyMMdd', new Date()),
+            endDate: parseDateStr(data[0].endDate, 'yyyyMMdd', new Date()),
         };
     }
 
@@ -190,8 +192,8 @@ export class Base {
     async getSchoolyears(validateSession = true): Promise<SchoolYear[]> {
         const data = await this._request<InternalSchoolYear[]>('getSchoolyears', {}, validateSession);
         data.sort((a, b) => {
-            const na = parse(a.startDate, 'yyyyMMdd', new Date());
-            const nb = parse(b.startDate, 'yyyyMMdd', new Date());
+            const na = parseDateStr(a.startDate, 'yyyyMMdd', new Date());
+            const nb = parseDateStr(b.startDate, 'yyyyMMdd', new Date());
             return nb.getTime() - na.getTime();
         });
         if (!data[0]) throw new Error('Failed to receive school year');
@@ -199,8 +201,8 @@ export class Base {
             return {
                 name: year.name,
                 id: year.id,
-                startDate: parse(year.startDate, 'yyyyMMdd', new Date()),
-                endDate: parse(year.endDate, 'yyyyMMdd', new Date()),
+                startDate: parseDateStr(year.startDate, 'yyyyMMdd', new Date()),
+                endDate: parseDateStr(year.endDate, 'yyyyMMdd', new Date()),
             };
         });
     }
@@ -233,7 +235,7 @@ export class Base {
     async getInbox(validateSession = true): Promise<Inbox> {
         this._checkAnonymous();
         if (validateSession && !(await this.validateSession())) throw new Error('Current Session is not valid');
-        //first get JWT Token
+        // first get JWT Token
         if (typeof this.sessionInformation!.jwt_token != 'string') await this._getJWT();
         const response = await this.axios({
             method: 'GET',
@@ -260,8 +262,8 @@ export class Base {
      */
     _buildCookies() {
         let cookies = [];
-        cookies.push(serialize('JSESSIONID', this.sessionInformation!.sessionId!));
-        cookies.push(serialize('schoolname', this.schoolbase64));
+        cookies.push(cookie.serialize('JSESSIONID', this.sessionInformation!.sessionId!));
+        cookies.push(cookie.serialize('schoolname', this.schoolbase64));
         return cookies.join('; ');
     }
 
@@ -275,7 +277,7 @@ export class Base {
             method: 'GET',
             url: `/WebUntis/api/token/new`,
             headers: {
-                //Authorization: `Bearer ${this._getToken()}`,
+                // Authorization: `Bearer ${this._getToken()}`,
                 Cookie: this._buildCookies(),
             },
         });
@@ -527,6 +529,25 @@ export class Base {
     }
 
     /**
+     * Convert date and time string to single date
+     * @param date
+     * @param time
+     */
+    static convertUntisDateTime(date: string, time: string) {
+        const dat = Base.convertUntisDate(date);
+        const tim = Base.convertUntisTime(time);
+
+        return new Date(
+            dat.getFullYear(),
+            dat.getMonth(),
+            dat.getDate(),
+            tim.getHours(),
+            tim.getMinutes(),
+            tim.getSeconds(),
+            tim.getMilliseconds(),
+        );
+    }
+    /**
      * Converts the untis date string format to a normal JS Date object
      * @param {string} date Untis date string
      * @param {Date} [baseDate=new Date()] Base date. Default beginning of current day
@@ -534,7 +555,7 @@ export class Base {
      */
     static convertUntisDate(date: string, baseDate = startOfDay(new Date())): Date {
         if (typeof date !== 'string') date = `${date}`;
-        return parse(date, 'yyyyMMdd', baseDate);
+        return parseDateStr(date, 'yyyyMMdd', baseDate);
     }
 
     /**
@@ -545,7 +566,7 @@ export class Base {
      */
     static convertUntisTime(time: number | string, baseDate = new Date()): Date {
         if (typeof time !== 'string') time = `${time}`;
-        return parse(time.padStart(4, '0'), 'Hmm', baseDate);
+        return parseDateStr(time.padStart(4, '0'), 'Hmm', baseDate);
     }
 
     /**
@@ -813,6 +834,221 @@ export class Base {
         );
     }
 
+    /**
+     * Convert a JS Date Object to a WebUntis time string
+     * @param {Date} date
+     * @return {String}
+     */
+    static convertDateToUntisTime(date: Date): string {
+        return date.getHours().toString() + date.getMinutes();
+    }
+
+    /**
+     * Get CSRF Token
+     * @return {String}
+     * @private
+     */
+    async getCSRFToken(): Promise<string> {
+        const resp = await this.axios({
+            method: 'GET',
+            url: '/WebUntis/embedded.do',
+            headers: {
+                Cookie: this._buildCookies(),
+            },
+        });
+
+        class UndefinedError extends Error {
+            constructor(message = 'Value is undefined') {
+                super(message);
+                this.name = 'UndefinedError';
+                Object.setPrototypeOf(this, new.target.prototype);
+            }
+        }
+        // For operations like DELETE, PUSH a CSRF-Token is required in the header
+        // this token can only be obtained by GET /WebUntis/embedded.do
+        // The token is sent inside an object inside a script tag inside an HTML document (wtf)
+        // Email, Name, Method Names, App Colors, User Role, Tentant-Id and the CSRF-Token
+        try {
+            const grupetObj = undefined; // this.extractObjectByName(resp.data, 'grupet')['csrfToken'];
+            if (!grupetObj) throw new UndefinedError('CSRF token object not found');
+            return grupetObj as string;
+        } catch (error) {
+            if (error instanceof SyntaxError) {
+                throw new Error('Object containing CSRF token malformed');
+            } else if (error instanceof UndefinedError) {
+                throw new Error('CSRF token not found');
+            } else if (error instanceof Error) {
+                throw new Error('Object containing CSRF token not found');
+            }
+            throw error;
+        }
+    }
+
+    /**
+     * Make a CSRF Request with the current session
+     * @param {string} method
+     * @param {string} url
+     * @param {object | null} data The data sent with the request
+     * @param {boolean} [validateSession=true] Whether the session should be checked first
+     * @returns {Promise.<any>}
+     * @private
+     */
+    async _csrfRequest(
+        method: string,
+        url: string,
+        data: object | null = null,
+        validateSession: boolean = true,
+    ): Promise<any> {
+        if (validateSession && !(await this.validateSession())) throw new Error('Current Session is not valid');
+        if (!validateSession && !this.sessionInformation?.csrfToken)
+            throw new Error('Current Session is not valid, missing CSRF token');
+        else if (validateSession && !this.sessionInformation?.csrfToken) {
+            this.sessionInformation!.csrfToken = await this.getCSRFToken();
+        }
+
+        return await this.axios({
+            method: method,
+            url: url,
+            data: data,
+            headers: {
+                Cookie: this._buildCookies(),
+                'Content-Type': 'application/json',
+                'Accept-Encoding': 'gzip, deflate, br, zstd',
+                'X-CSRF-TOKEN': this.sessionInformation?.csrfToken,
+            },
+        });
+    }
+
+    /**
+     * Extracts an object out of an HTML document that contains a script tag with the object.
+     * @param {string} html
+     * @param {string} objName The name of the obj key
+     * @return {any} The extracted object
+     * @throws {SyntaxError} Throws when syntax of object wasn't valid
+     * @throws {Error} When variable isn't found
+     * @private
+     */
+    extractObjectByName(html: string, objName: string): any {
+        let scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
+        for (const [, script] of scripts) {
+            const reg = new RegExp(`${objName}\\s*?:\\s*?\{`);
+            const regMatch = script.match(reg);
+
+            if (!regMatch) continue;
+            const start = script.indexOf('{', regMatch['index']);
+            if (start === -1) continue;
+            let end = start;
+
+            for (let braceCount = 0; end < script.length; end++) {
+                if (script[end] === '{') braceCount++;
+                if (script[end] === '}') braceCount--;
+
+                if (braceCount === 0) break;
+            }
+            return JSON.parse(script.slice(start, end + 1)) as object;
+        }
+
+        throw new Error(`Variable '${objName}' not found in any script tag`);
+    }
+
+    /**
+     * Add your own absence
+     * This fails if you don't have permission.
+     * @param {Date} start
+     * @param {Date} end
+     * @param {string} text
+     * @param {number} [reasonId=-1]
+     * @param {boolean} [validateSession=true]
+     */
+    async addOwnAbsentTime(start: Date, end: Date, text: string, reasonId: number = -1, validateSession = true) {
+        const data = {
+            startDate: parseInt(Base.convertDateToUntis(start)),
+            startTime: parseInt(Base.convertDateToUntisTime(start)),
+            endDate: parseInt(Base.convertDateToUntis(end)),
+            endTime: parseInt(Base.convertDateToUntisTime(end)),
+            text: text,
+            reasonId: reasonId,
+            studentId: this.sessionInformation?.personId,
+        };
+        const response = await this._csrfRequest(
+            'POST',
+            '/WebUntis/api/classreg/absences/students/self',
+            data,
+            validateSession,
+        );
+        if (!response.data) throw new Error("Server didn't return any result.");
+        if (response.status != 200) throw new Error('Server returned error code: ' + response.status);
+        return response.data.data as AbsenceResponse;
+    }
+
+    /**
+     * Delete your own absence
+     * This fails if you don't have permission
+     * @param {number} id The id of the absence
+     * @param {boolean} [validateSession=true]
+     */
+    async deleteOwnAbsentTime(id: number, validateSession = true) {
+        return this.deleteOwnAbsentTimes([id], validateSession);
+    }
+
+    /**
+     * Delete your own absences
+     * This fails if you don't have permission.
+     * @param {number[]} ids The ids of the absences
+     * @param validateSession
+     * @return {Promise<DeleteAbsenceResponses>}
+     * @remarks If
+     */
+    async deleteOwnAbsentTimes(ids: number[], validateSession = true): Promise<DeleteAbsenceResponses> {
+        const data = { absenceIds: ids };
+        const response = await this._csrfRequest(
+            'DELETE',
+            '/WebUntis/api/classreg/absences/students',
+            data,
+            validateSession,
+        );
+        if (!response.data) throw new Error("Server didn't return any result.");
+        if (response.status != 200) throw new Error('Server returned error code: ' + response.status);
+        return response.data.data as DeleteAbsenceResponses;
+    }
+
+    /**
+     * Update your own absence
+     * This fails if you don't have permission.
+     * @param {number} absenceId
+     * @param {Date} start
+     * @param {Date} end
+     * @param {string} text
+     * @param {number} reasonId
+     * @param {boolean} [validateSession=true]
+     */
+    async updateOwnAbsentTime(
+        absenceId: number,
+        start: Date,
+        end: Date,
+        text: string,
+        reasonId: number,
+        validateSession = true,
+    ) {
+        const data = {
+            absenceId: absenceId,
+            startDate: parseInt(Base.convertDateToUntis(start)),
+            startTime: parseInt(Base.convertDateToUntisTime(start)),
+            endDate: parseInt(Base.convertDateToUntis(end)),
+            endTime: parseInt(Base.convertDateToUntisTime(end)),
+            text: text,
+            reasonId: reasonId,
+            studentId: this.sessionInformation?.personId,
+        };
+        const response = await this._csrfRequest(
+            'POST',
+            '/WebUntis/api/classreg/absences/students/edit',
+            data,
+            validateSession,
+        );
+        if (response.status == 500) throw new Error("Couldn't edit absence.");
+        return response.data.data as AbsenceResponse;
+    }
     /**
      * Make a JSON RPC Request with the current session
      * @param {string} method
